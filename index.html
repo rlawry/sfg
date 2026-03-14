@@ -1,0 +1,490 @@
+<!doctype html>
+
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ASCII Stick Fighter Framework</title>
+<style>
+  :root {
+    --bg: #050505;
+    --fg: #d8ffd8;
+    --accent: #79ff79;
+    --muted: #8fb78f;
+  }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: Consolas, "Courier New", monospace;
+  }
+  body {
+    display: grid;
+    place-items: center;
+  }
+  .wrap {
+    width: min(98vw, 980px);
+    padding: 12px;
+    box-sizing: border-box;
+  }
+  .panel {
+    border: 1px solid #245024;
+    box-shadow: 0 0 0 1px #102610 inset;
+    background: #080b08;
+    padding: 10px;
+  }
+  h1 {
+    margin: 0 0 8px;
+    font-size: 18px;
+    color: var(--accent);
+    font-weight: 700;
+  }
+  .meta {
+    margin: 0 0 10px;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.35;
+  }
+  pre {
+    margin: 0;
+    min-height: 32em;
+    overflow: auto;
+    user-select: none;
+    white-space: pre;
+    line-height: 1.02;
+    font-size: clamp(9px, 1.55vw, 14px);
+  }
+  .keys {
+    margin-top: 10px;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.4;
+  }
+  .keys strong {
+    color: var(--fg);
+  }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="panel">
+      <h1>ASCII Stick Fighter Framework</h1>
+      <div class="meta">Single character only; no enemies yet. The scene is rendered in ASCII layers: sky; clouds; effects; fighter; ground.</div>
+      <pre id="screen" aria-label="ASCII stick fighter game"></pre>
+      <div class="keys">
+        <strong>Controls</strong>: Left/Right = move;&nbsp; Space = jump;&nbsp; J = jab / chain jab combo;&nbsp; K = snap kick;&nbsp; L = spinning back kick
+      </div>
+    </div>
+  </div><script>
+(() => {
+  const W = 86;
+  const H = 30;
+  const GROUND_Y = H - 4;
+  const SCREEN = document.getElementById('screen');
+
+  const keys = Object.create(null);
+  const layers = {
+    sky: makeBuffer(' '),
+    clouds: makeBuffer(' '),
+    fx: makeBuffer(' '),
+    fighter: makeBuffer(' '),
+    ground: makeBuffer(' ')
+  };
+
+  const cloudBands = [
+    { x: 4,  y: 3,  speed: 0.12, art: ["   .--.   ", " .(____). "] },
+    { x: 28, y: 6,  speed: 0.07, art: ["  .--.  ", "(_____) "] },
+    { x: 57, y: 4,  speed: 0.09, art: ["  .--.    .--.  ", " (____).(____) "] },
+    { x: 74, y: 8,  speed: 0.05, art: [" .--. ", "(____)"] }
+  ];
+
+  const fighter = {
+    x: 22,
+    y: GROUND_Y,
+    vy: 0,
+    facing: 1,
+    onGround: true,
+    state: 'idle',
+    timer: 0,
+    queuedJab: false,
+    comboStep: 0,
+    moveSpeed: 0.26,
+    gravity: 1.2,
+    jumpPower: 1.95,
+    maxFall: 2.7
+  };
+
+  const stateDurations = {
+    jab1: 0.18,
+    jab2: 0.18,
+    jab3: 0.24,
+    snap: 0.28,
+    spin: 0.50
+  };
+
+  const poses = {
+    idle: {
+      body: [
+        "  O  ",
+        " /|\\ ",
+        " / \\",
+      ],
+      fx: []
+    },
+    walk1: {
+      body: [
+        "  O  ",
+        " /|_ ",
+        "_/ \\",
+      ],
+      fx: []
+    },
+    walk2: {
+      body: [
+        "  O  ",
+        " _|\\ ",
+        " /_\\",
+      ],
+      fx: []
+    },
+    jump: {
+      body: [
+        "  O  ",
+        " /|\\ ",
+        " _/\\_",
+      ],
+      fx: []
+    },
+    jab1: {
+      body: [
+        "  O---",
+        " /|   ",
+        " / \\",
+      ],
+      fx: [
+        "     -"
+      ]
+    },
+    jab2: {
+      body: [
+        "  O====",
+        " /|    ",
+        " / \\",
+      ],
+      fx: [
+        "      *"
+      ]
+    },
+    jab3: {
+      body: [
+        "  O====>",
+        " /|     ",
+        " / \\",
+      ],
+      fx: [
+        "      **"
+      ]
+    },
+    snap: {
+      body: [
+        "  O   ",
+        " /|\\__",
+        " /    ",
+      ],
+      fx: [
+        "    ==="
+      ]
+    },
+    spinA: {
+      body: [
+        " _O_  ",
+        "  |\\_",
+        " / \\ ",
+      ],
+      fx: [
+        " ~~~  "
+      ]
+    },
+    spinB: {
+      body: [
+        " \O/  ",
+        " _|_  ",
+        "  /\\_",
+      ],
+      fx: [
+        "~~~~~ "
+      ]
+    }
+  };
+
+  function makeBuffer(fill) {
+    return Array.from({ length: H }, () => Array(W).fill(fill));
+  }
+
+  function clearBuffer(buffer, fill = ' ') {
+    for (let y = 0; y < H; y++) buffer[y].fill(fill);
+  }
+
+  function put(buffer, x, y, ch) {
+    if (x < 0 || y < 0 || x >= W || y >= H) return;
+    if (ch !== ' ') buffer[y][x] = ch;
+  }
+
+  function drawText(buffer, x, y, text) {
+    for (let i = 0; i < text.length; i++) put(buffer, x + i, y, text[i]);
+  }
+
+  function mirrorText(text) {
+    const swap = { '/': '\\', '\\': '/', '(': ')', ')': '(', '<': '>', '>': '<' };
+    return [...text].reverse().map(ch => swap[ch] || ch).join('');
+  }
+
+  function drawArt(buffer, x, y, lines, mirrored = false) {
+    for (let i = 0; i < lines.length; i++) {
+      const line = mirrored ? mirrorText(lines[i]) : lines[i];
+      drawText(buffer, x, y + i, line);
+    }
+  }
+
+  function composite() {
+    const out = makeBuffer(' ');
+    const order = [layers.sky, layers.clouds, layers.fx, layers.fighter, layers.ground];
+    for (const src of order) {
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          if (src[y][x] !== ' ') out[y][x] = src[y][x];
+        }
+      }
+    }
+    return out.map(row => row.join('')).join('\n');
+  }
+
+  function buildSky() {
+    clearBuffer(layers.sky, ' ');
+    for (let y = 0; y < GROUND_Y - 1; y++) {
+      for (let x = 0; x < W; x++) {
+        if ((x + y * 2) % 31 === 0) layers.sky[y][x] = '.';
+      }
+    }
+  }
+
+  function buildGround() {
+    clearBuffer(layers.ground, ' ');
+    for (let x = 0; x < W; x++) {
+      put(layers.ground, x, GROUND_Y + 1, '=');
+      put(layers.ground, x, GROUND_Y + 2, '#');
+      put(layers.ground, x, GROUND_Y + 3, '#');
+      if (x % 7 === 0) put(layers.ground, x, GROUND_Y, '^');
+      else if (x % 3 === 0) put(layers.ground, x, GROUND_Y, ',');
+      else put(layers.ground, x, GROUND_Y, '_');
+    }
+  }
+
+  function updateClouds(dt) {
+    clearBuffer(layers.clouds, ' ');
+    for (const cloud of cloudBands) {
+      cloud.x += cloud.speed * dt * 60;
+      const width = cloud.art.reduce((m, line) => Math.max(m, line.length), 0);
+      if (cloud.x - width > W) cloud.x = -width - 2;
+      drawArt(layers.clouds, Math.round(cloud.x), cloud.y, cloud.art, false);
+    }
+  }
+
+  function getPose() {
+    if (!fighter.onGround) return poses.jump;
+    if (fighter.state === 'jab1') return poses.jab1;
+    if (fighter.state === 'jab2') return poses.jab2;
+    if (fighter.state === 'jab3') return poses.jab3;
+    if (fighter.state === 'snap') return poses.snap;
+    if (fighter.state === 'spin') {
+      return (Math.floor(fighter.timer * 18) % 2 === 0) ? poses.spinA : poses.spinB;
+    }
+    if (keys.ArrowLeft || keys.ArrowRight) {
+      return (Math.floor(performance.now() / 120) % 2 === 0) ? poses.walk1 : poses.walk2;
+    }
+    return poses.idle;
+  }
+
+  function isAttackState() {
+    return fighter.state === 'jab1' || fighter.state === 'jab2' || fighter.state === 'jab3' || fighter.state === 'snap' || fighter.state === 'spin';
+  }
+
+  function startJump() {
+    if (!fighter.onGround || isAttackState()) return;
+    fighter.onGround = false;
+    fighter.vy = -fighter.jumpPower;
+    fighter.state = 'jump';
+    fighter.timer = 0;
+  }
+
+  function handleJabPress() {
+    if (!fighter.onGround || fighter.state === 'snap' || fighter.state === 'spin') return;
+
+    if (!isAttackState()) {
+      fighter.state = 'jab1';
+      fighter.timer = 0;
+      fighter.comboStep = 1;
+      fighter.queuedJab = false;
+      return;
+    }
+
+    if (fighter.state === 'jab1' || fighter.state === 'jab2') {
+      fighter.queuedJab = true;
+    }
+  }
+
+  function startSnapKick() {
+    if (!fighter.onGround || isAttackState()) return;
+    fighter.state = 'snap';
+    fighter.timer = 0;
+    fighter.queuedJab = false;
+  }
+
+  function startSpinKick() {
+    if (!fighter.onGround || isAttackState()) return;
+    fighter.state = 'spin';
+    fighter.timer = 0;
+    fighter.queuedJab = false;
+  }
+
+  function updateMovement(dt) {
+    if (!isAttackState()) {
+      if (keys.ArrowLeft) {
+        fighter.x -= fighter.moveSpeed * dt * 60;
+        fighter.facing = -1;
+      }
+      if (keys.ArrowRight) {
+        fighter.x += fighter.moveSpeed * dt * 60;
+        fighter.facing = 1;
+      }
+    }
+
+    fighter.x = Math.max(2, Math.min(W - 12, fighter.x));
+
+    if (!fighter.onGround) {
+      fighter.vy += fighter.gravity * dt * 2.4;
+      if (fighter.vy > fighter.maxFall) fighter.vy = fighter.maxFall;
+      fighter.y += fighter.vy;
+      if (fighter.y >= GROUND_Y) {
+        fighter.y = GROUND_Y;
+        fighter.vy = 0;
+        fighter.onGround = true;
+        fighter.state = 'idle';
+        fighter.timer = 0;
+      }
+    }
+  }
+
+  function updateCombat(dt) {
+    if (!isAttackState()) return;
+    fighter.timer += dt;
+
+    if (fighter.state === 'jab1' && fighter.timer >= stateDurations.jab1) {
+      if (fighter.queuedJab) {
+        fighter.state = 'jab2';
+        fighter.timer = 0;
+        fighter.queuedJab = false;
+      } else {
+        fighter.state = 'idle';
+        fighter.timer = 0;
+      }
+      return;
+    }
+
+    if (fighter.state === 'jab2' && fighter.timer >= stateDurations.jab2) {
+      if (fighter.queuedJab) {
+        fighter.state = 'jab3';
+        fighter.timer = 0;
+        fighter.queuedJab = false;
+      } else {
+        fighter.state = 'idle';
+        fighter.timer = 0;
+      }
+      return;
+    }
+
+    if (fighter.state === 'jab3' && fighter.timer >= stateDurations.jab3) {
+      fighter.state = 'idle';
+      fighter.timer = 0;
+      fighter.queuedJab = false;
+      return;
+    }
+
+    if (fighter.state === 'snap' && fighter.timer >= stateDurations.snap) {
+      fighter.state = 'idle';
+      fighter.timer = 0;
+      return;
+    }
+
+    if (fighter.state === 'spin' && fighter.timer >= stateDurations.spin) {
+      fighter.state = 'idle';
+      fighter.timer = 0;
+    }
+  }
+
+  function drawFighter() {
+    clearBuffer(layers.fighter, ' ');
+    clearBuffer(layers.fx, ' ');
+
+    const pose = getPose();
+    const mirror = fighter.facing < 0;
+    const footX = Math.round(fighter.x);
+    const footY = Math.round(fighter.y);
+    const poseHeight = pose.body.length;
+    const poseWidth = pose.body.reduce((m, line) => Math.max(m, line.length), 0);
+
+    const drawX = mirror ? footX - poseWidth + 1 : footX;
+    const drawY = footY - poseHeight + 1;
+
+    drawArt(layers.fighter, drawX, drawY, pose.body, mirror);
+
+    if (pose.fx && pose.fx.length) {
+      const fxY = drawY + 1;
+      const fxX = mirror ? drawX - pose.fx[0].length + 1 : drawX + 2;
+      drawArt(layers.fx, fxX, fxY, pose.fx, mirror);
+    }
+
+    const status = `STATE:${fighter.state.padEnd(5)}  POS:${Math.round(fighter.x).toString().padStart(2)},${Math.round(fighter.y).toString().padStart(2)}  COMBO:${fighter.queuedJab ? 'BUFFERED' : 'READY   '}`;
+    drawText(layers.fx, 1, 0, status.slice(0, W - 2));
+  }
+
+  function render() {
+    SCREEN.textContent = composite();
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (["ArrowLeft", "ArrowRight", "Space", "KeyJ", "KeyK", "KeyL"].includes(e.code)) e.preventDefault();
+    keys[e.code === 'Space' ? 'Space' : e.key] = true;
+
+    if (e.code === 'Space') startJump();
+    else if (e.code === 'KeyJ') handleJabPress();
+    else if (e.code === 'KeyK') startSnapKick();
+    else if (e.code === 'KeyL') startSpinKick();
+  }, { passive: false });
+
+  window.addEventListener('keyup', (e) => {
+    keys[e.code === 'Space' ? 'Space' : e.key] = false;
+  });
+
+  buildSky();
+  buildGround();
+
+  let last = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.033, (now - last) / 1000);
+    last = now;
+
+    updateClouds(dt);
+    updateMovement(dt);
+    updateCombat(dt);
+    drawFighter();
+    render();
+
+    requestAnimationFrame(loop);
+  }
+
+  requestAnimationFrame(loop);
+})();
+</script></body>
+</html>
